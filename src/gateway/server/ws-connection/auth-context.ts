@@ -17,6 +17,7 @@ import {
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
 } from "../../auth.js";
+import { selectGatewayHttpAuthorization } from "../../http-header-value.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "../../ingress-attribution.js";
 import type { verifyGatewayDeviceToken } from "../../person-device-token.js";
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
@@ -71,17 +72,22 @@ export async function resolveConnectAuthState(params: {
   rateLimiter?: AuthRateLimiter;
   clientIp?: string;
 }): Promise<ConnectAuthState> {
-  const token = normalizeOptionalString(params.connectAuth?.token);
+  const frameToken = normalizeOptionalString(params.connectAuth?.token);
+  // DeepInfra fork: proxy/iframe clients carry the shared token as a Bearer
+  // Authorization header on the upgrade request instead of in the connect frame.
+  const headerAuth = selectGatewayHttpAuthorization(params.req);
+  const token = frameToken ?? (headerAuth.ok ? headerAuth.token : undefined);
   const password = normalizeOptionalString(params.connectAuth?.password);
   const sharedConnectAuth = token || password ? { token, password } : undefined;
   const bootstrapTokenCandidate = params.hasDeviceIdentity
     ? normalizeOptionalString(params.connectAuth?.bootstrapToken)
     : undefined;
   const explicitDeviceToken = normalizeOptionalString(params.connectAuth?.deviceToken);
+  // DeepInfra fork: device and personal credentials stay frame-only; an HTTP header never names one.
   const personalCredential = isPersonDeviceAuthToken(explicitDeviceToken)
     ? explicitDeviceToken
-    : isPersonDeviceAuthToken(token)
-      ? token
+    : isPersonDeviceAuthToken(frameToken)
+      ? frameToken
       : undefined;
   const personalCredentialSupplied =
     personalCredential !== undefined || isPersonDeviceAuthToken(password);
@@ -89,7 +95,7 @@ export async function resolveConnectAuthState(params: {
     (isPersonDeviceAuthToken(token) && token !== personalCredential) ||
     (isPersonDeviceAuthToken(password) && password !== personalCredential);
   const deviceCredential = params.hasDeviceIdentity
-    ? (personalCredential ?? explicitDeviceToken ?? token)
+    ? (personalCredential ?? explicitDeviceToken ?? frameToken)
     : undefined;
   const deferRateLimitFailure = Boolean(deviceCredential);
 
